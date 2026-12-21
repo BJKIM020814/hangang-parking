@@ -1,0 +1,34 @@
+name: collect
+
+on:
+  schedule:
+    - cron: "3-59/10 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: collect
+  cancel-in-progress: false
+
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - name: 수집
+        run: python3 collect.py
+      - name: 저장
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data
+          git commit -m "data $(TZ=Asia/Seoul date '+%F %H:%M')"
+          for i in 1 2 3; do
+            git push && exit 0
+            git pull --rebase
+            sleep 5
+          done
+          exit 1
