@@ -2,11 +2,14 @@
 import csv
 import html
 import re
+import ssl
+import subprocess
 import sys
 import time
 import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from urllib.parse import urlsplit
 
 URL = "https://www.ihangangpark.kr/parking/region/region8"
 LOTS = ["여의도1주차장", "여의도3주차장"]
@@ -14,13 +17,40 @@ KST = timezone(timedelta(hours=9))
 HEADER = ["수집시각", "정보제공시간", "주차장명", "주차가능대수", "주차구획수"]
 
 
+def openssl(der, *args):
+    return subprocess.run(["openssl", "x509", "-inform", "DER", "-noout", *args],
+                          input=der, capture_output=True, check=True).stdout.decode()
+
+
+def make_context():
+    """사이트가 빠뜨린 중간 인증서를 내려받아 채운다. 최종 검증은 시스템의 루트 인증서로 한다."""
+    ctx = ssl.create_default_context()
+    # 내려받은 중간 인증서 자체를 신뢰하지 않고, 반드시 루트까지 이어지는지 확인
+    ctx.verify_flags &= ~ssl.VERIFY_X509_PARTIAL_CHAIN
+    u = urlsplit(URL)
+    der = ssl.PEM_cert_to_DER_cert(ssl.get_server_certificate((u.hostname, u.port or 443), timeout=30))
+    for _ in range(4):
+        m = re.search(r"CA Issuers - URI:(http\S+)", openssl(der, "-text"))
+        if not m:
+            break
+        with urllib.request.urlopen(m.group(1), timeout=30) as r:
+            der = r.read()
+        if b"-----BEGIN CERTIFICATE-----" in der:
+            der = ssl.PEM_cert_to_DER_cert(der.decode().strip())
+        names = openssl(der, "-subject", "-issuer").splitlines()
+        if names[0].split("=", 1)[1].strip() == names[1].split("=", 1)[1].strip():
+            break  # 루트 인증서는 추가하지 않음
+        ctx.load_verify_locations(cadata=der)
+    return ctx
+
+
 def fetch():
     for attempt in range(1, 4):
         try:
             req = urllib.request.Request(URL, headers={"User-Agent": "Mozilla/5.0"})
-            with urllib.request.urlopen(req, timeout=30) as r:
+            with urllib.request.urlopen(req, timeout=30, context=make_context()) as r:
                 return r.read().decode("utf-8", errors="replace")
-        except OSError as e:
+        except (OSError, subprocess.CalledProcessError) as e:
             print(f"{attempt}번째 접속 실패: {e}", file=sys.stderr)
             if attempt == 3:
                 raise
