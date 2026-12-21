@@ -17,9 +17,24 @@ KST = timezone(timedelta(hours=9))
 HEADER = ["수집시각", "정보제공시간", "주차장명", "주차가능대수", "주차구획수"]
 
 
-def openssl(der, *args):
-    return subprocess.run(["openssl", "x509", "-inform", "DER", "-noout", *args],
-                          input=der, capture_output=True, check=True).stdout.decode()
+def openssl(data, *args):
+    return subprocess.run(["openssl", *args], input=data, capture_output=True).stdout.decode(errors="replace")
+
+
+def read_certs(data):
+    """내려받은 파일에서 인증서를 꺼낸다. DER, PEM, PKCS#7 묶음(.p7b/.p7c)을 모두 처리한다."""
+    out = data.decode("latin-1")
+    if "-----BEGIN CERTIFICATE-----" not in out:
+        out = (openssl(data, "x509", "-inform", "DER")
+               or openssl(data, "pkcs7", "-inform", "DER", "-print_certs")
+               or openssl(data, "pkcs7", "-inform", "PEM", "-print_certs"))
+    pems = re.findall(r"-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----", out, flags=re.S)
+    return [ssl.PEM_cert_to_DER_cert(p) for p in pems]
+
+
+def is_root(der):
+    names = openssl(der, "x509", "-inform", "DER", "-noout", "-subject", "-issuer").splitlines()
+    return names[0].split("=", 1)[1].strip() == names[1].split("=", 1)[1].strip()
 
 
 def make_context():
@@ -28,19 +43,26 @@ def make_context():
     # 내려받은 중간 인증서 자체를 신뢰하지 않고, 반드시 루트까지 이어지는지 확인
     ctx.verify_flags &= ~ssl.VERIFY_X509_PARTIAL_CHAIN
     u = urlsplit(URL)
-    der = ssl.PEM_cert_to_DER_cert(ssl.get_server_certificate((u.hostname, u.port or 443), timeout=30))
-    for _ in range(4):
-        m = re.search(r"CA Issuers - URI:(http\S+)", openssl(der, "-text"))
-        if not m:
-            break
-        with urllib.request.urlopen(m.group(1), timeout=30) as r:
-            der = r.read()
-        if b"-----BEGIN CERTIFICATE-----" in der:
-            der = ssl.PEM_cert_to_DER_cert(der.decode().strip())
-        names = openssl(der, "-subject", "-issuer").splitlines()
-        if names[0].split("=", 1)[1].strip() == names[1].split("=", 1)[1].strip():
-            break  # 루트 인증서는 추가하지 않음
-        ctx.load_verify_locations(cadata=der)
+    leaf = ssl.get_server_certificate((u.hostname, u.port or 443), timeout=30)
+    queue, seen = [ssl.PEM_cert_to_DER_cert(leaf)], set()
+    while queue and len(seen) < 6:
+        info = openssl(queue.pop(0), "x509", "-inform", "DER", "-noout", "-text")
+        for url in re.findall(r"CA Issuers - URI:(http\S+)", info):
+            if url in seen:
+                continue
+            seen.add(url)
+            try:
+                with urllib.request.urlopen(url, timeout=30) as r:
+                    data = r.read()
+            except OSError as e:
+                print(f"인증서 다운로드 실패: {url} ({e})", file=sys.stderr)
+                continue
+            certs = [c for c in read_certs(data) if not is_root(c)]  # 루트는 추가하지 않음
+            print(f"인증서 {url}: {len(data)}바이트, 중간 인증서 {len(certs)}개, 앞부분 {data[:24]!r}",
+                  file=sys.stderr)
+            for c in certs:
+                ctx.load_verify_locations(cadata=c)
+                queue.append(c)
     return ctx
 
 
@@ -50,7 +72,7 @@ def fetch():
             req = urllib.request.Request(URL, headers={"User-Agent": "Mozilla/5.0"})
             with urllib.request.urlopen(req, timeout=30, context=make_context()) as r:
                 return r.read().decode("utf-8", errors="replace")
-        except (OSError, subprocess.CalledProcessError) as e:
+        except OSError as e:
             print(f"{attempt}번째 접속 실패: {e}", file=sys.stderr)
             if attempt == 3:
                 raise
