@@ -15,6 +15,7 @@ GitHub Actions 에서 돌아간다. 웹은 모델이 아니라 Supabase 의 `par
 | `auto_train.py` | 재학습. 점검을 통과한 모델만 바꾼다. 기록은 `auto_train.log` |
 | `collect_daily.py` | 일별 이용 현황을 받아 `train_data/` 에 저장 |
 | `publish.py` | 예측을 표에 저장 |
+| `publish_actual.py` | 수집한 실제 대수를 `parking_actual` 표에 저장 (관리자 화면의 실측·정확도용) |
 | `release.py` | 모델을 Release `parking-models` 의 파일 하나로 보관 |
 | `train_data/` | 학습 자료. 실시간 실측은 2026-12-16~21 만 있고, 그 뒤는 저장소의 `data/` 를 모두 읽는다 |
 
