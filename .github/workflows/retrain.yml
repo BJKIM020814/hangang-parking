@@ -1,0 +1,77 @@
+name: retrain
+
+on:
+  schedule:                           # UTC. 15:10 = 한국 0시 10분, 나머지는 예비 (그날 이미 성공했으면 건너뛴다)
+    - cron: "10 15 * * *"
+    - cron: "40 15 * * *"
+    - cron: "40 16 * * *"
+    - cron: "10 19 * * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 오늘 이미 성공했어도 다시 학습
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: retrain
+  cancel-in-progress: false
+
+jobs:
+  retrain:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - name: 오늘 이미 했는지 확인
+        id: check
+        run: python model/release.py need
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+      - name: 쓰던 모델 받기
+        if: steps.check.outputs.need == 'true' || inputs.force
+        run: |
+          pip install -q -r model/requirements.txt
+          python model/release.py download
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+      - name: 재학습
+        id: train
+        if: steps.check.outputs.need == 'true' || inputs.force
+        continue-on-error: true       # 한 주차장이 실패해도 성공한 쪽과 기록은 저장한다
+        run: python model/auto_train.py ${{ inputs.force && '--force' || '' }}
+        env:
+          SEOUL_API_KEY: ${{ secrets.SEOUL_API_KEY }}
+      - name: 모델 올리기 (점검을 통과한 것이 있을 때만)
+        if: steps.train.outputs.changed > 0
+        run: python model/release.py upload
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+      - name: 일별 자료와 기록 저장
+        if: ${{ !cancelled() && steps.train.outcome != 'skipped' }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add model/train_data model/auto_train.log
+          git diff --cached --quiet && exit 0
+          git commit -q -m "retrain $(TZ=Asia/Seoul date '+%F %H:%M')"
+          for i in 1 2 3 4 5; do
+            git push && exit 0
+            git pull --rebase
+            sleep 5
+          done
+          exit 1
+      - name: 실패 알림
+        if: steps.train.outcome == 'failure'
+        run: |
+          echo "::error::재학습에 실패한 주차장이 있습니다. 쓰던 모델을 그대로 씁니다. model/auto_train.log 를 확인하세요"
+          exit 1
