@@ -62,6 +62,26 @@ jobs:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
 
+  actual:                             # 수집한 실제 대수를 Supabase 에 저장 (관리자 화면용). 실패해도 수집과 예측에는 영향이 없다 (신현진, 2026-12-30)
+    needs: collect
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    concurrency:
+      group: actual
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main                   # 방금 수집한 실측까지 받기
+      - name: 실측 저장
+        run: python3 model/publish_actual.py
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+
   retrain_check:                      # 0시 10분 예약이 빠졌으면 재학습을 시작시킨다
     needs: collect
     if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
